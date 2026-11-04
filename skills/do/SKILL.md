@@ -2,6 +2,7 @@
 name: do
 description: Turn a project's docs/TODO.md into a plan-and-code loop — evaluate the task list, brainstorm the approach, and escalate to ralphex-plan only for the most complex work.
 argument-hint: "[add | remove | finalize | early pr]"
+disable-model-invocation: true
 ---
 
 `do` is the orchestrator around a project's `docs/TODO.md`. You run it inside an agent to evaluate
