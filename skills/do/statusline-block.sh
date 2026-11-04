@@ -3,7 +3,7 @@
 #   Renders docs/TODO.md checkbox progress as a compact block:
 #     plain:  ☑ 3/8
 #     split:  ☑ 7/23 week │ 48 week+
-# Zero deps (jq used if present, else grepped). Reads Claude Code's status JSON on stdin
+# Zero deps (cwd parsed with a bash regex, jq only for escaped paths). Reads Claude Code's status JSON on stdin
 # (ccstatusline forwards it), the same way claude-statusline-todo's statusline.cjs does.
 # A faithful bash port of that script's tasks block (tasksSegment/splitSections/splitRender).
 #
@@ -11,6 +11,8 @@
 #   STATUSLINE_TODO           TODO file, relative to cwd unless absolute (default docs/TODO.md)
 #   STATUSLINE_TODO_SPLIT     on by default; 0|off|false → never split, always plain done/total
 #   STATUSLINE_TODO_TOPLEVEL  on by default; 0|off|false → count indented sub-tasks too
+#   STATUSLINE_TODO_CACHE     on by default; 0|off|false → re-read the TODO on every call
+#                             (cache: ${XDG_CACHE_HOME:-~/.cache}/do-statusline/, keyed by mtime+size)
 
 # --- config (env, all optional) ---
 TODO_REL="${STATUSLINE_TODO:-docs/TODO.md}"
@@ -32,17 +34,21 @@ EMOJI='☑'
 # --- stdin: Claude Code status JSON (forwarded by ccstatusline) → cwd ---
 # Read stdin only when it's piped; a bare terminal run has no JSON, so don't block on cat —
 # fall through to $PWD instead.
+# Builtin read, not $(cat): one process spawn less on every statusline tick.
 input=""
-[ -t 0 ] || input="$(cat)"
+[ -t 0 ] || IFS= read -r -d '' input
 cwd=""
-if command -v jq >/dev/null 2>&1; then
+# Bash regex first: no process spawn. It only matches a value without escapes
+# (no `\` or `"` inside); anything else falls through to jq.
+cwd_re='"current_dir"[[:space:]]*:[[:space:]]*"([^"\\]*)"'
+if [[ $input =~ $cwd_re ]]; then
+  cwd="${BASH_REMATCH[1]}"
+else
+  cwd_re='"cwd"[[:space:]]*:[[:space:]]*"([^"\\]*)"'
+  [[ $input =~ $cwd_re ]] && cwd="${BASH_REMATCH[1]}"
+fi
+if [ -z "$cwd" ] && command -v jq >/dev/null 2>&1; then
   cwd="$(printf '%s' "$input" | jq -r '.workspace.current_dir // .cwd // empty' 2>/dev/null)"
-fi
-if [ -z "$cwd" ]; then # grep fallback: "current_dir":"…", then "cwd":"…"
-  cwd="$(printf '%s' "$input" | grep -oE '"current_dir"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed -E 's/.*"current_dir"[[:space:]]*:[[:space:]]*"//; s/"$//')"
-fi
-if [ -z "$cwd" ]; then
-  cwd="$(printf '%s' "$input" | grep -oE '"cwd"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed -E 's/.*:[[:space:]]*"//; s/"$//')"
 fi
 [ -z "$cwd" ] && cwd="$PWD"
 
@@ -52,6 +58,39 @@ case "$TODO_REL" in
   *) todo_path="$cwd/$TODO_REL" ;;
 esac
 [ -f "$todo_path" ] || exit 0 # no file → no segment
+
+# --- cache: the statusline ticks every few seconds in every session, the TODO rarely changes ---
+# Key = mtime (ns) + size + inode of the TODO file + the flags that change the render.
+# GNU stat first, BSD/macOS stat as fallback; no stat → no cache.
+# STATUSLINE_TODO_CACHE=0|off|false disables it.
+cache_file=""
+cache_key=""
+if ! is_off "${STATUSLINE_TODO_CACHE:-}"; then
+  stamp="$(stat -c '%y %s %i' "$todo_path" 2>/dev/null || stat -f '%Fm %z %i' "$todo_path" 2>/dev/null)"
+  if [ -n "$stamp" ]; then
+    cache_file="${XDG_CACHE_HOME:-$HOME/.cache}/do-statusline/${todo_path//[\/\\: ]/_}"
+    cache_key="$stamp|${STATUSLINE_TODO_SPLIT:-}|${STATUSLINE_TODO_TOPLEVEL:-}"
+    if [ -f "$cache_file" ]; then
+      ckey="" cout=""
+      { IFS= read -r ckey; IFS= read -r cout; } <"$cache_file"
+      if [ "$ckey" = "$cache_key" ]; then
+        printf '%s' "$cout"
+        exit 0
+      fi
+    fi
+  fi
+fi
+
+# Writes the rendered block to the cache (atomically) and prints it.
+emit() {
+  if [ -n "$cache_file" ]; then
+    { mkdir -p "${cache_file%/*}" &&
+      printf '%s\n%s\n' "$cache_key" "$1" >"$cache_file.$$" &&
+      mv -f "$cache_file.$$" "$cache_file"; } 2>/dev/null ||
+      rm -f "$cache_file.$$" 2>/dev/null
+  fi
+  printf '%s' "$1"
+}
 
 # --- checkbox / header regexes (mirror statusline.cjs) ---
 # STATUSLINE_TODO_TOPLEVEL (on by default) → col-0 only (drop the leading-indent prefix).
@@ -132,7 +171,7 @@ split_render() {
 if ! is_off "$STATUSLINE_TODO_SPLIT"; then
   split_sections
   if [ ${#sec_label[@]} -ge 2 ]; then
-    split_render
+    emit "$(split_render)"
     exit 0
   fi
 fi
@@ -140,5 +179,8 @@ fi
 done_ct="$(grep -cE "$done_re" "$todo_path" || true)"
 todo_ct="$(grep -cE "$todo_re" "$todo_path" || true)"
 total=$((done_ct + todo_ct))
-[ "$total" -eq 0 ] && exit 0 # no checkboxes → no segment
-printf '%s' "${EMOJI} ${GREEN}${done_ct}/${total}${R}"
+if [ "$total" -eq 0 ]; then # no checkboxes → no segment (cached as empty too)
+  emit ""
+  exit 0
+fi
+emit "${EMOJI} ${GREEN}${done_ct}/${total}${R}"

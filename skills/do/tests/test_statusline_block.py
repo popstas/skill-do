@@ -10,6 +10,11 @@ from pathlib import Path
 SCRIPT = Path(__file__).resolve().parent.parent / "statusline-block.sh"
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
+# Every test gets a private cache dir and no inherited TODO path from the developer's env.
+_CACHE = tempfile.TemporaryDirectory()
+os.environ["XDG_CACHE_HOME"] = _CACHE.name
+os.environ.pop("STATUSLINE_TODO", None)
+
 
 def run(todo_text: str | None, env: dict | None = None) -> str:
     """Run the script with a temp cwd holding docs/TODO.md; return ANSI-stripped stdout."""
@@ -107,6 +112,83 @@ class TestStatuslineBlock(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(proc.stdout, "☑ 1/2")
+
+
+def run_in(d: str, env: dict | None = None) -> str:
+    proc = subprocess.run(
+        ["bash", str(SCRIPT)],
+        input=json.dumps({"workspace": {"current_dir": d}}),
+        capture_output=True,
+        text=True,
+        env={**os.environ, **(env or {})},
+    )
+    return ANSI.sub("", proc.stdout)
+
+
+class TestCache(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = self.tmp.name
+        (Path(self.d) / "docs").mkdir()
+        self.todo = Path(self.d) / "docs" / "TODO.md"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_cache_file_written_and_reused(self):
+        self.todo.write_text("- [x] a\n- [ ] b\n", encoding="utf-8")
+        self.assertEqual(run_in(self.d), "☑ 1/2")
+        cache_dir = Path(os.environ["XDG_CACHE_HOME"]) / "do-statusline"
+        entry = cache_dir / str(self.todo).replace("/", "_")
+        self.assertTrue(entry.is_file())
+        # A hit prints whatever the cache holds: poison it and the poison comes back.
+        key = entry.read_text(encoding="utf-8").splitlines()[0]
+        entry.write_text(f"{key}\nCACHED\n", encoding="utf-8")
+        self.assertEqual(run_in(self.d), "CACHED")
+
+    def test_same_size_edit_invalidates(self):
+        # `[ ]` → `[x]` keeps the size; the nanosecond mtime still changes the key.
+        self.todo.write_text("- [ ] a\n- [ ] b\n", encoding="utf-8")
+        self.assertEqual(run_in(self.d), "☑ 0/2")
+        self.todo.write_text("- [x] a\n- [ ] b\n", encoding="utf-8")
+        self.assertEqual(run_in(self.d), "☑ 1/2")
+
+    def test_flag_change_invalidates(self):
+        self.todo.write_text("- [ ] top\n  - [x] sub\n", encoding="utf-8")
+        self.assertEqual(run_in(self.d), "☑ 0/1")
+        self.assertEqual(run_in(self.d, {"STATUSLINE_TODO_TOPLEVEL": "off"}), "☑ 1/2")
+
+    def test_empty_render_is_cached_too(self):
+        self.todo.write_text("no checkboxes\n", encoding="utf-8")
+        self.assertEqual(run_in(self.d), "")
+        self.assertEqual(run_in(self.d), "")
+
+    def test_cache_off(self):
+        self.todo.write_text("- [x] a\n", encoding="utf-8")
+        before = set((Path(os.environ["XDG_CACHE_HOME"]) / "do-statusline").glob("*"))
+        self.assertEqual(run_in(self.d, {"STATUSLINE_TODO_CACHE": "off"}), "☑ 1/1")
+        after = set((Path(os.environ["XDG_CACHE_HOME"]) / "do-statusline").glob("*"))
+        self.assertEqual(before, after)
+
+
+class TestCwdParsing(unittest.TestCase):
+    def test_top_level_cwd_fallback(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "docs").mkdir()
+            (Path(d) / "docs" / "TODO.md").write_text("- [x] a\n- [ ] b\n", encoding="utf-8")
+            proc = subprocess.run(
+                ["bash", str(SCRIPT)], input=json.dumps({"cwd": d}),
+                capture_output=True, text=True,
+            )
+            self.assertEqual(ANSI.sub("", proc.stdout), "☑ 1/2")
+
+    def test_escaped_path_goes_through_jq(self):
+        # A `"` in the path is JSON-escaped; the bash regex refuses it and jq decodes it.
+        with tempfile.TemporaryDirectory() as base:
+            d = Path(base) / 'with"quote'
+            (d / "docs").mkdir(parents=True)
+            (d / "docs" / "TODO.md").write_text("- [x] a\n- [ ] b\n- [ ] c\n", encoding="utf-8")
+            self.assertEqual(run_in(str(d)), "☑ 1/3")
 
 
 if __name__ == "__main__":

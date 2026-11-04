@@ -48,6 +48,10 @@ executable bit — without it the widget fails with `exit: 126`.
   `0|off|false` to force a single plain `done/total`.
 - `STATUSLINE_TODO_TOPLEVEL` — **on by default**; count only col-0 checkboxes (ignore indented
   sub-tasks). Set `0|off|false` to also count indented sub-tasks.
+- `STATUSLINE_TODO_CACHE` — **on by default**; the statusline ticks in every open session, so the
+  rendered block is cached in `${XDG_CACHE_HOME:-~/.cache}/do-statusline/`, keyed by the TODO
+  file's mtime (ns), size and inode plus the flags above. A hit costs ~5 ms instead of ~18 ms.
+  Set `0|off|false` to re-read the file on every call.
 
 ## Files
 
