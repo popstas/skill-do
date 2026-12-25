@@ -52,6 +52,11 @@ class TestStatuslineBlock(unittest.TestCase):
         todo = "- [x] a\n- [x] b\n# Week\n- [ ] w1\n- [ ] w2\n- [x] w3\n# Week+\n- [ ] p1\n"
         self.assertEqual(run(todo), "☑ 2/2 │ 2 week │ 1 week+")
 
+    def test_split_hides_sections_with_nothing_open(self):
+        todo = "# Next\n- [x] a\n# Backlog\n- [x] b\n# Simplify\n- [ ] c\n# Skills\n- [x] d\n"
+        self.assertEqual(run(todo), "☑ 1/1 next │ 1 simplify")
+        self.assertEqual(run("# Next\n- [x] a\n# Backlog\n- [x] b\n"), "☑ 1/1 next")
+
     def test_split_disabled(self):
         todo = "- [x] a\n- [x] b\n# Week\n- [ ] w1\n- [ ] w2\n- [x] w3\n# Week+\n- [ ] p1\n"
         self.assertEqual(run(todo, {"STATUSLINE_TODO_SPLIT": "off"}), "☑ 3/6")

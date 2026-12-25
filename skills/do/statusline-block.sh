@@ -69,7 +69,8 @@ if ! is_off "${STATUSLINE_TODO_CACHE:-}"; then
   stamp="$(stat -c '%y %s %i' "$todo_path" 2>/dev/null || stat -f '%Fm %z %i' "$todo_path" 2>/dev/null)"
   if [ -n "$stamp" ]; then
     cache_file="${XDG_CACHE_HOME:-$HOME/.cache}/do-statusline/${todo_path//[\/\\: ]/_}"
-    cache_key="$stamp|${STATUSLINE_TODO_SPLIT:-}|${STATUSLINE_TODO_TOPLEVEL:-}"
+    # v2: bump when the render changes, or unchanged TODOs keep the old output.
+    cache_key="v2|$stamp|${STATUSLINE_TODO_SPLIT:-}|${STATUSLINE_TODO_TOPLEVEL:-}"
     if [ -f "$cache_file" ]; then
       ckey="" cout=""
       { IFS= read -r ckey; IFS= read -r cout; } <"$cache_file"
@@ -160,6 +161,7 @@ split_render() {
   local i
   for i in "${!sec_label[@]}"; do
     [ "$i" -eq 0 ] && continue
+    [ "${sec_todo[i]}" -eq 0 ] && continue # nothing open → no group
     out+="${sep}${CYAN}${sec_todo[i]}"
     [ -n "${sec_label[i]}" ] && out+=" ${sec_label[i]}"
     out+="${R}"

@@ -44,7 +44,7 @@ executable bit — without it the widget fails with `exit: 126`.
 
 - `STATUSLINE_TODO` — TODO file, relative to cwd unless absolute (default `docs/TODO.md`).
 - `STATUSLINE_TODO_SPLIT` — **on by default**; split by top-level (`# `) headers when 2+ sections
-  exist (the lead section drives `done/total`, each later section adds its open count). Set
+  exist (the lead section drives `done/total`, each later section adds its open count, or nothing when it has none open). Set
   `0|off|false` to force a single plain `done/total`.
 - `STATUSLINE_TODO_TOPLEVEL` — **on by default**; count only col-0 checkboxes (ignore indented
   sub-tasks). Set `0|off|false` to also count indented sub-tasks.
